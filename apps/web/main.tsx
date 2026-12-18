@@ -151,6 +151,7 @@ function App() {
     const route = () => {
       setHash(location.hash);
       setMenu(false);
+      setQ("");
       setTraceFilter(0);
       window.scrollTo(0, 0);
     };
