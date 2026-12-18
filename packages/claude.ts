@@ -127,7 +127,11 @@ export function decodeClaude(
         for (const block of m.content) {
           if (!block || typeof block !== "object" || block.type !== "tool_use")
             continue;
-          if (!block.id || typeof block.id !== "string") throw Error();
+          // Keep the request usage from this line; only drop the malformed block.
+          if (!block.id || typeof block.id !== "string") {
+            s.errors++;
+            continue;
+          }
           const link = hash("claude:call:" + block.id);
           const tool = safeName(block.name);
           out.push({
@@ -143,13 +147,8 @@ export function decodeClaude(
       return out;
     }
 
-    if (d.isCompactSummary === true) {
-      out.push({
-        ...base,
-        kind: "compact",
-        key: hash(s.sid + ":compact:" + (d.uuid ?? ts)),
-      });
-    }
+    // A compaction writes a system compact_boundary followed by an isCompactSummary user
+    // message. Count only the boundary so one compaction is not recorded twice.
     if (Array.isArray(m.content)) {
       for (const block of m.content) {
         if (!block || typeof block !== "object" || block.type !== "tool_result")

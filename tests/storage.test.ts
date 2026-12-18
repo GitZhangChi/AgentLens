@@ -346,6 +346,53 @@ describe("claude adapter and diagnostics", () => {
       drop: false,
     });
   });
+  it("counts one Claude compaction per boundary and keeps usage when a tool_use block is malformed", async () => {
+    const t = Date.now();
+    const claudeFile = join(dir, "session-compact.jsonl");
+    const broken = JSON.parse(
+      claudeAssistant({
+        id: "msg_bad_tool",
+        sessionId: "cl-compact",
+        input: 10,
+        cacheWrite: 0,
+        cacheRead: 90,
+        output: 5,
+        tools: [{ id: "toolu_ok", name: "Read", input: {} }],
+        time: t,
+      }),
+    );
+    broken.message.content.push({ type: "tool_use", name: "Read", input: {} });
+    writeFileSync(
+      claudeFile,
+      JSON.stringify(broken) +
+        "\n" +
+        JSON.stringify({
+          type: "system",
+          subtype: "compact_boundary",
+          uuid: "cmp-a",
+          sessionId: "cl-compact",
+          timestamp: new Date(t + 10).toISOString(),
+        }) +
+        "\n" +
+        JSON.stringify({
+          type: "user",
+          uuid: "cmp-summary",
+          isCompactSummary: true,
+          sessionId: "cl-compact",
+          timestamp: new Date(t + 11).toISOString(),
+          message: { role: "user", content: "summary" },
+        }) +
+        "\n",
+    );
+    const data = await run();
+    expect(data.sessions[0]).toMatchObject({
+      count: 1,
+      input: 100,
+      tools: 1,
+      compact: 1,
+    });
+    expect(data.source.errors).toBe(1);
+  });
   it("renders pseudonymous CLI text and JSON summaries without raw session content", async () => {
     const srcDir = mkdtempSync(join(tmpdir(), "lens-cli-src-"));
     const homeDir = mkdtempSync(join(tmpdir(), "lens-cli-home-"));

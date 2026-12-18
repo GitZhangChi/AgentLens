@@ -40,7 +40,8 @@ export class Store {
   };
   constructor(path: string) {
     const db = (this.db = new DatabaseSync(path));
-    db.exec("PRAGMA journal_mode=WAL;");
+    // The server and `npm run report` may scan the same index concurrently.
+    db.exec("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;");
     const ver = Number(
       (db.prepare("PRAGMA user_version").get() as { user_version?: number })
         ?.user_version ?? 0,
