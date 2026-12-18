@@ -3,9 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { demo } from "./fixture.ts";
 const root = mkdtempSync(join(tmpdir(), "lens-demo-"));
-demo().forEach((data, i) =>
-  writeFileSync(join(root, "rollout-demo-" + i + ".jsonl"), data),
-);
+demo().forEach(({ name, data }) => writeFileSync(join(root, name), data));
 process.env.AGENTLENS_HOME = join(root + "-index");
 process.env.AGENTLENS_SOURCE = root;
 process.env.AGENTLENS_DEMO = "1";

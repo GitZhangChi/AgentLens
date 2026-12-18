@@ -1,3 +1,4 @@
+export type AgentKind = "codex" | "claude";
 export type AgentEvent = {
   key: string;
   sid: string;
@@ -7,13 +8,20 @@ export type AgentEvent = {
   input: number;
   cached: number;
   output: number;
+  reasoning: number;
   size: number;
   link: string;
   fingerprint: string;
   legacy: number;
 };
-export type Usage = { input: number; cached: number; output: number };
+export type Usage = {
+  input: number;
+  cached: number;
+  output: number;
+  reasoning: number;
+};
 export type State = {
+  agent: AgentKind;
   sid: string;
   project: string;
   model: string;
@@ -30,21 +38,28 @@ export type Source = {
   unpaired: number;
   errors: number;
   updated: number;
+  agents: Record<AgentKind, number>;
 };
 export type Item = {
   id: string;
+  agent: AgentKind;
   project: string;
   ts: number;
   model: string;
   input: number;
   cached: number;
   output: number;
+  reasoning: number;
   total: number;
   count: number;
   tools: number;
   repeat: number;
   large: number;
   peak: number;
+  spikes: number;
+  maxDelta: number;
+  drops: number;
+  toolMs: number;
   compact: number;
   legacy: number;
 };
@@ -53,15 +68,19 @@ export type Point = {
   input: number;
   cached: number;
   output: number;
+  reasoning: number;
   total: number;
   count: number;
 };
 export type Tool = {
   name: string;
   calls: number;
+  paired: number;
   repeat: number;
   bytes: number;
   large: number;
+  ms: number;
+  maxMs: number;
 };
 export type Trace = {
   ts: number;
@@ -70,6 +89,10 @@ export type Trace = {
   input: number;
   cached: number;
   output: number;
+  reasoning: number;
+  delta: number;
+  spike: boolean;
+  drop: boolean;
   bytes: number | null;
   ms: number | null;
   repeat: boolean;
@@ -81,6 +104,9 @@ export type Report = {
   tools: Tool[];
   models: Record<string, Usage>;
   projects: Record<string, number>;
+  agents: Record<string, number>;
   trace: Trace[];
+  compareTrace: Trace[];
   selection?: string;
+  compare?: string;
 };

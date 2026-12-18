@@ -18,14 +18,24 @@ export const bytes = (n: number) =>
     : n >= 1024
       ? (n / 1024).toFixed(1) + " KiB"
       : n + " B";
+export const dur = (ms: number) =>
+  ms >= 60000
+    ? (ms / 60000).toFixed(1) + " m"
+    : ms >= 1000
+      ? (ms / 1000).toFixed(2) + " s"
+      : ms + " ms";
 export function Chart({
   values,
+  compareValues,
+  names,
   labels = [],
   mini = false,
   color = colors[0],
   pie = false,
 }: {
   values: number[];
+  compareValues?: number[];
+  names?: [string, string];
   labels?: string[];
   mini?: boolean;
   color?: string;
@@ -47,14 +57,70 @@ export function Chart({
       hideOverlap: true,
     };
     const tooltip = {
-      renderMode: "richText",
-      trigger: pie ? "item" : "axis",
+      renderMode: "richText" as const,
+      trigger: (pie ? "item" : "axis") as "item" | "axis",
       backgroundColor: bg,
       textStyle: { color: ink },
       borderColor: edge,
       confine: true,
-      valueFormatter: (n: number) => n.toLocaleString("en"),
+      valueFormatter: (n: unknown) =>
+        typeof n === "number" ? n.toLocaleString("en") : String(n ?? ""),
     };
+    const hasCompare = !!(compareValues && compareValues.length);
+    const maxLen = hasCompare
+      ? Math.max(values.length, compareValues!.length)
+      : values.length;
+    const xData = labels.length
+      ? labels
+      : Array.from({ length: maxLen }, (_, i) => i + 1);
+    const lineSeries = [
+      {
+        name: names?.[0] || "当前",
+        type: "line",
+        smooth: 0.27,
+        smoothMonotone: "x",
+        symbol: "circle",
+        showSymbol: !mini && maxLen < 12,
+        symbolSize: 8,
+        data: values,
+        sampling: "lttb",
+        lineStyle: { width: mini ? 1.8 : 3, color },
+        itemStyle: { color, borderColor: bg, borderWidth: 2 },
+        areaStyle: {
+          color: new ec.graphic.LinearGradient(0, 0, 0, 1, [
+            { offset: 0, color: color + "54" },
+            { offset: 1, color: color + "02" },
+          ]),
+        },
+      },
+      ...(hasCompare
+        ? [
+            {
+              name: names?.[1] || "对比",
+              type: "line",
+              smooth: 0.27,
+              smoothMonotone: "x",
+              symbol: "circle",
+              showSymbol: maxLen < 12,
+              symbolSize: 7,
+              data: compareValues,
+              sampling: "lttb",
+              lineStyle: {
+                width: 2.5,
+                color: colors[2],
+                type: "dashed" as const,
+              },
+              itemStyle: { color: colors[2], borderColor: bg, borderWidth: 2 },
+              areaStyle: {
+                color: new ec.graphic.LinearGradient(0, 0, 0, 1, [
+                  { offset: 0, color: colors[2] + "24" },
+                  { offset: 1, color: colors[2] + "02" },
+                ]),
+              },
+            },
+          ]
+        : []),
+    ];
     chart.setOption({
       animation: false,
       tooltip: mini ? undefined : tooltip,
@@ -78,7 +144,7 @@ export function Chart({
             xAxis: {
               type: "category",
               show: !mini,
-              data: labels.length ? labels : values.map((_, i) => i + 1),
+              data: xData,
               boundaryGap: false,
               axisLabel: { ...tick, margin: 14 },
               axisLine: { show: false },
@@ -92,26 +158,7 @@ export function Chart({
               axisLabel: { ...tick, formatter: fmt },
               splitLine: { lineStyle: { color: edge, type: "dashed" } },
             },
-            series: [
-              {
-                type: "line",
-                smooth: 0.27,
-                smoothMonotone: "x",
-                symbol: "circle",
-                showSymbol: !mini && values.length < 12,
-                symbolSize: 8,
-                data: values,
-                sampling: "lttb",
-                lineStyle: { width: mini ? 1.8 : 3, color },
-                itemStyle: { color, borderColor: bg, borderWidth: 2 },
-                areaStyle: {
-                  color: new ec.graphic.LinearGradient(0, 0, 0, 1, [
-                    { offset: 0, color: color + "54" },
-                    { offset: 1, color: color + "02" },
-                  ]),
-                },
-              },
-            ],
+            series: lineSeries,
           }),
     });
     const observer = new ResizeObserver(() => chart.resize());
@@ -120,7 +167,16 @@ export function Chart({
       observer.disconnect();
       chart.dispose();
     };
-  }, [JSON.stringify(values), JSON.stringify(labels), color, mini, pie, theme]);
+  }, [
+    JSON.stringify(values),
+    JSON.stringify(compareValues),
+    JSON.stringify(names),
+    JSON.stringify(labels),
+    color,
+    mini,
+    pie,
+    theme,
+  ]);
   return (
     <div
       aria-hidden="true"

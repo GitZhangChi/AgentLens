@@ -6,12 +6,23 @@ import {
   rmSync,
   readFileSync,
 } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { zstdCompressSync } from "node:zlib";
 import { Store } from "../packages/storage.ts";
 import { report } from "../packages/analytics.ts";
-import { meta, req, tool, snapshot, line } from "./fixture.ts";
+import { runCli } from "../apps/cli.ts";
+import {
+  meta,
+  req,
+  tool,
+  snapshot,
+  line,
+  claudeAssistant,
+  claudeToolResult,
+} from "./fixture.ts";
+
 let dir: string, file: string, store: Store;
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "lens-test-"));
@@ -24,7 +35,7 @@ afterEach(() => {
 });
 const run = async () => {
   await store.scan(dir);
-  return report(store, 7, "", new Date(Date.now() + 50));
+  return report(store, 7, "", "", new Date(Date.now() + 50));
 };
 describe("accounting", () => {
   it("prefers individual responses and ignores duplicate records, snapshots and reasoning subsets", async () => {
@@ -42,6 +53,7 @@ describe("accounting", () => {
       cached: 150,
       count: 2,
       output: 20,
+      reasoning: 10,
       legacy: 0,
     });
   });
@@ -52,6 +64,7 @@ describe("accounting", () => {
     expect((await run()).sessions[0]).toMatchObject({
       count: 3,
       total: 190,
+      reasoning: 10,
       legacy: 3,
     });
   });
@@ -118,12 +131,20 @@ describe("index", () => {
       });
     writeFileSync(file, txt);
     const data = await run();
-    expect(data.tools[0]).toMatchObject({ repeat: 1, large: 2, bytes: 72000 });
+    expect(data.tools[0]).toMatchObject({
+      repeat: 1,
+      large: 2,
+      bytes: 72000,
+      paired: 2,
+      ms: 4,
+      maxMs: 2,
+    });
     expect(data.source.unpaired).toBe(1);
     const detail = report(
       store,
       7,
       data.sessions[0].id,
+      "",
       new Date(Date.now() + 50),
     );
     expect(detail.trace.at(-1)).toMatchObject({
@@ -143,5 +164,223 @@ describe("index", () => {
       "synthetic",
     ])
       expect(output).not.toContain(s);
+  });
+  it("canonicalizes JSON argument key order when detecting repeated tool calls", async () => {
+    const t = Date.now();
+    writeFileSync(
+      file,
+      meta() +
+        req("r1", 100, t) +
+        tool(10, t + 1, '{"b": 2, "a": [1, 3]}') +
+        tool(11, t + 5, '{"a":[1,3],"b":2}'),
+    );
+    const data = await run();
+    expect(data.tools[0]).toMatchObject({ calls: 2, repeat: 1 });
+  });
+  it("migrates a v1 SQLite index cleanly while preserving the installation salt", async () => {
+    const legacyPath = join(dir, "legacy-v1.sqlite");
+    const raw = new DatabaseSync(legacyPath);
+    raw.exec(`CREATE TABLE config(salt TEXT);
+      INSERT INTO config VALUES('fixed-installation-salt-0123456789');
+      CREATE TABLE files(id TEXT PRIMARY KEY,bytes INTEGER,modified REAL,offset INTEGER,state TEXT,project TEXT,modern INTEGER);
+      CREATE TABLE events(file TEXT,key TEXT,sid TEXT,ts INTEGER,kind TEXT,name TEXT,input INTEGER,cached INTEGER,output INTEGER,size INTEGER,link TEXT,fingerprint TEXT,legacy INTEGER,PRIMARY KEY(file,key));`);
+    raw.close();
+    writeFileSync(file, meta() + req("m1", 200));
+    const upgraded = new Store(legacyPath);
+    try {
+      expect(upgraded.salt).toBe("fixed-installation-salt-0123456789");
+      await upgraded.scan(dir);
+      const res = report(upgraded, 7, "", "", new Date(Date.now() + 50));
+      expect(res.sessions[0].total).toBe(210);
+    } finally {
+      upgraded.db.close();
+    }
+  });
+});
+describe("claude adapter and diagnostics", () => {
+  it("indexes Claude Code split streaming turns, unifies project hashes and preserves privacy", async () => {
+    const t = Date.now();
+    const claudeFile = join(dir, "session-claude.jsonl");
+    writeFileSync(file, meta("codex-1") + req("cx-1", 400, t));
+    writeFileSync(
+      claudeFile,
+      JSON.stringify({ type: "summary", summary: "secret-summary" }) +
+        "\n" +
+        claudeAssistant({
+          id: "msg_stream_1",
+          sessionId: "cl-sess",
+          cwd: "/private/test-directory",
+          model: "claude-sonnet-4-6",
+          input: 100,
+          cacheWrite: 400,
+          cacheRead: 2500,
+          output: 2,
+          time: t,
+        }),
+    );
+    let data = await run();
+    const claudeSession = data.sessions.find((s) => s.agent === "claude")!;
+    const codexSession = data.sessions.find((s) => s.agent === "codex")!;
+    expect(claudeSession).toMatchObject({
+      project: codexSession.project,
+      input: 3000,
+      cached: 2500,
+      output: 2,
+      total: 3002,
+      count: 1,
+    });
+    // Append final streaming chunk for the same message.id with tool_use + tool_result + compact
+    appendFileSync(
+      claudeFile,
+      claudeAssistant({
+        id: "msg_stream_1",
+        sessionId: "cl-sess",
+        cwd: "/private/test-directory",
+        model: "claude-sonnet-4-6",
+        input: 100,
+        cacheWrite: 400,
+        cacheRead: 2500,
+        output: 80,
+        tools: [
+          {
+            id: "toolu_1",
+            name: "Read",
+            input: { file_path: "/private/test-directory/secret.ts" },
+          },
+        ],
+        time: t + 5,
+      }) +
+        claudeToolResult({
+          toolUseId: "toolu_1",
+          content: [{ type: "text", text: "confidential-body".repeat(2200) }],
+          sessionId: "cl-sess",
+          cwd: "/private/test-directory",
+          time: t + 30,
+        }) +
+        JSON.stringify({
+          type: "system",
+          subtype: "compact_boundary",
+          uuid: "cmp-1",
+          sessionId: "cl-sess",
+          timestamp: new Date(t + 40).toISOString(),
+        }) +
+        "\n",
+    );
+    data = await run();
+    const updated = data.sessions.find((s) => s.agent === "claude")!;
+    expect(updated).toMatchObject({
+      count: 1,
+      input: 3000,
+      cached: 2500,
+      output: 80,
+      total: 3080,
+      tools: 1,
+      large: 1,
+      compact: 1,
+      toolMs: 25,
+    });
+    expect(data.source.agents).toEqual({ codex: 1, claude: 1 });
+    store.db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+    const rawBytes =
+      readFileSync(join(dir, "index.sqlite")).toString() + JSON.stringify(data);
+    for (const secret of [
+      "secret-summary",
+      "secret.ts",
+      "confidential-body",
+      "test-directory",
+    ])
+      expect(rawBytes).not.toContain(secret);
+  });
+  it("detects context spikes and cache drops, and returns dual-session comparison traces", async () => {
+    const t = Date.now();
+    const secondFile = join(dir, "rollout-second.jsonl");
+    const customReq = (id: string, input: number, cached: number, dt: number) =>
+      line(
+        "token_usage_record",
+        {
+          response_id: id,
+          model: "sample-small",
+          usage: {
+            input_tokens: input,
+            cached_input_tokens: cached,
+            output_tokens: 20,
+          },
+        },
+        t + dt,
+      );
+    writeFileSync(
+      file,
+      meta("s1") +
+        customReq("a1", 10000, 8000, 0) +
+        customReq("a2", 30000, 2000, 10) +
+        line("compacted", {}, t + 20) +
+        customReq("a3", 12000, 1000, 30),
+    );
+    writeFileSync(
+      secondFile,
+      meta("s2") +
+        customReq("b1", 8000, 6000, 5) +
+        customReq("b2", 9500, 7500, 15),
+    );
+    await store.scan([dir]);
+    const summary = report(store, 7, "", "", new Date(t + 100));
+    const s1 = summary.sessions.find((s) => s.count === 3)!;
+    const s2 = summary.sessions.find((s) => s.count === 2)!;
+    expect(s1).toMatchObject({
+      spikes: 1,
+      maxDelta: 20000,
+      drops: 1,
+      compact: 1,
+    });
+    const compared = report(store, 7, s1.id, s2.id, new Date(t + 100));
+    expect(compared.trace).toHaveLength(4);
+    expect(compared.compareTrace).toHaveLength(2);
+    expect(compared.trace[1]).toMatchObject({
+      delta: 20000,
+      spike: true,
+      drop: true,
+    });
+    // Post-compaction turn must not be misclassified as an unexpected cache drop
+    expect(compared.trace[3]).toMatchObject({
+      delta: -18000,
+      drop: false,
+    });
+  });
+  it("renders pseudonymous CLI text and JSON summaries without raw session content", async () => {
+    const srcDir = mkdtempSync(join(tmpdir(), "lens-cli-src-"));
+    const homeDir = mkdtempSync(join(tmpdir(), "lens-cli-home-"));
+    try {
+      writeFileSync(
+        join(srcDir, "rollout-cli.jsonl"),
+        meta("cli-sess") + req("cli-1", 4000) + tool(99),
+      );
+      writeFileSync(
+        join(srcDir, "claude-cli.jsonl"),
+        claudeAssistant({
+          id: "c-cli-1",
+          cwd: "/private/test-directory",
+          input: 100,
+          cacheWrite: 300,
+          cacheRead: 1600,
+          output: 40,
+        }),
+      );
+      const env = {
+        ...process.env,
+        AGENTLENS_SOURCE: srcDir,
+        AGENTLENS_HOME: homeDir,
+      };
+      const textOut = await runCli(["--days", "7"], env);
+      expect(textOut).toContain("AgentLens v0.2.0");
+      expect(textOut).toContain("Codex 1, Claude Code 1");
+      const jsonOut = JSON.parse(await runCli(["--days=7", "--json"], env));
+      expect(jsonOut.windowDays).toBe(7);
+      expect(jsonOut.sessions).toHaveLength(2);
+      expect(JSON.stringify(jsonOut)).not.toContain("test-directory");
+      expect(JSON.stringify(jsonOut)).not.toContain("do not retain");
+    } finally {
+      rmSync(srcDir, { recursive: true, force: true });
+      rmSync(homeDir, { recursive: true, force: true });
+    }
   });
 });
