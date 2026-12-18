@@ -8,6 +8,7 @@
     "skipLibCheck": true,
     "noEmit": true,
     "jsx": "react-jsx",
+    "resolveJsonModule": true,
     "allowImportingTsExtensions": true,
     "types": ["node", "vite/client"]
   },

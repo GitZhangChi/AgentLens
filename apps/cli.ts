@@ -4,7 +4,7 @@ import { homedir } from "node:os";
 import { pathToFileURL } from "node:url";
 import { Store } from "../packages/storage.ts";
 import { report } from "../packages/analytics.ts";
-import type { Report } from "../packages/core.ts";
+import { VERSION, type Report } from "../packages/core.ts";
 
 const fmt = (n: number) =>
   Intl.NumberFormat("en", {
@@ -35,7 +35,7 @@ export function formatCliReport(d: Report, days: number): string {
     drops = sum((x) => x.drops);
 
   const lines = [
-    `AgentLens v0.2.0 · 近 ${days} 天本地脱敏摘要`,
+    `AgentLens v${VERSION} · 近 ${days} 天本地脱敏摘要`,
     `文件: ${d.source.files} (Codex ${d.source.agents.codex}, Claude Code ${d.source.agents.claude}) · 会话: ${d.sessions.length} · 请求: ${requests}`,
     `Token: 总计 ${fmt(total)} | 未缓存输入 ${fmt(input - cached)} | 缓存输入 ${fmt(cached)} (${input ? pct(cached / input) : "—"}) | 输出 ${fmt(output)} (推理 ${fmt(reasoning)})`,
     `线索: 重复参数 ${repeat} · ≥32 KiB 大返回 ${large} · ≥16K 单步暴增 ${spikes} · 缓存骤降 ${drops}`,

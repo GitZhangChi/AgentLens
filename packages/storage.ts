@@ -46,10 +46,10 @@ export class Store {
       (db.prepare("PRAGMA user_version").get() as { user_version?: number })
         ?.user_version ?? 0,
     );
-    if (ver < 2) {
+    if (ver < 3) {
       db.exec(`DROP TABLE IF EXISTS events;
         DROP TABLE IF EXISTS files;
-        PRAGMA user_version=2;`);
+        PRAGMA user_version=3;`);
     }
     db.exec(`CREATE TABLE IF NOT EXISTS config(salt TEXT);
       CREATE TABLE IF NOT EXISTS files(id TEXT PRIMARY KEY,bytes INTEGER,modified REAL,offset INTEGER,state TEXT,project TEXT,modern INTEGER,agent TEXT);
@@ -96,10 +96,12 @@ export class Store {
           const old = db.prepare("SELECT * FROM files WHERE id=?").get(id);
           if (old?.bytes === size && old.modified === mtimeMs) {
             const st = JSON.parse(String(old.state)) as State;
-            summary.unpaired += st.unpaired ?? 0;
-            summary.errors += st.errors;
-            summary.files++;
-            summary.agents[st.agent || agent]++;
+            if (st.recognized !== false) {
+              summary.unpaired += st.unpaired ?? 0;
+              summary.errors += st.errors;
+              summary.files++;
+              summary.agents[st.agent || agent]++;
+            }
             continue;
           }
           const zipped = file.endsWith(".zst");
@@ -174,10 +176,12 @@ export class Store {
             s.agent,
           );
           db.exec("COMMIT");
-          summary.unpaired += s.unpaired ?? 0;
-          summary.errors += s.errors;
-          summary.files++;
-          summary.agents[s.agent]++;
+          if (s.recognized !== false) {
+            summary.unpaired += s.unpaired ?? 0;
+            summary.errors += s.errors;
+            summary.files++;
+            summary.agents[s.agent]++;
+          }
         } catch {
           if (db.isTransaction) db.exec("ROLLBACK");
           summary.skipped++;

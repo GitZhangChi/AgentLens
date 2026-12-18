@@ -1,3 +1,5 @@
+import pkg from "../package.json" with { type: "json" };
+export const VERSION = pkg.version;
 export type AgentKind = "codex" | "claude";
 export type AgentEvent = {
   key: string;
@@ -27,6 +29,7 @@ export type State = {
   model: string;
   modern: boolean;
   fork: boolean;
+  recognized?: boolean;
   prev?: Usage;
   unpaired?: number;
   errors: number;
