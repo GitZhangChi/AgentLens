@@ -30,8 +30,10 @@ export function decodeClaude(
     const d = JSON.parse(line);
     if (!d || typeof d !== "object") throw Error();
     const hash = (x: string) => mask(x, salt);
-    if (typeof d.sessionId === "string" && d.sessionId)
+    if (typeof d.sessionId === "string" && d.sessionId) {
       s.sid = hash("claude:" + d.sessionId);
+      s.recognized = true;
+    }
     if (typeof d.cwd === "string" && d.cwd) s.project = hash(d.cwd).slice(0, 6);
 
     if (
@@ -39,13 +41,20 @@ export function decodeClaude(
       d.type === "file-history-snapshot" ||
       d.type === "queue-operation" ||
       d.type === "progress"
-    )
+    ) {
+      if (
+        (d.type === "summary" && typeof d.summary === "string") ||
+        typeof d.messageId === "string"
+      )
+        s.recognized = true;
       return [];
+    }
 
     if (d.type === "system") {
       if (d.subtype !== "compact_boundary") return [];
       const ts = Date.parse(d.timestamp);
       if (!Number.isFinite(ts)) throw Error();
+      s.recognized = true;
       return [
         {
           ts,
@@ -70,6 +79,7 @@ export function decodeClaude(
     if (!m || typeof m !== "object") return [];
     const ts = Date.parse(d.timestamp);
     if (!Number.isFinite(ts)) throw Error();
+    s.recognized = true;
 
     const base: AgentEvent = {
       ts,

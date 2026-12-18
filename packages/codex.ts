@@ -11,6 +11,7 @@ export const initial = (id: string, agent: AgentKind = "codex"): State => ({
   model: "unknown",
   modern: false,
   fork: false,
+  recognized: agent === "codex",
   errors: 0,
 });
 

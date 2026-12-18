@@ -33,7 +33,12 @@ import {
   Download,
   GitCompareArrows,
 } from "lucide-react";
-import type { AgentKind, Item, Report } from "../../packages/core";
+import {
+  VERSION,
+  type AgentKind,
+  type Item,
+  type Report,
+} from "../../packages/core";
 import { Chart, Split, colors, fmt, pct, bytes, dur } from "./charts";
 import "./style.css";
 
@@ -88,7 +93,7 @@ const go = (page: number, id = "", cmp = "") =>
 
 function exportSnapshot(d: Report, days: number) {
   const payload = {
-    version: "0.2.0",
+    version: VERSION,
     exportedAt: new Date().toISOString(),
     windowDays: days,
     privacy: "pseudonymous-aggregates-only",
@@ -610,7 +615,7 @@ function App() {
         </div>
         <div className="version">
           <ShieldCheck />
-          仅限本机<span>v0.2.0</span>
+          仅限本机<span>v{VERSION}</span>
         </div>
       </aside>
       <main>
@@ -1179,11 +1184,13 @@ function App() {
                       <h2>估算费率 · 美元 / 百万 Token</h2>
                       <div className="seg">
                         <button
+                          title="本地模拟示例：$2.5 / $0.25 / $10"
                           onClick={() => applyPreset(["2.5", "0.25", "10"])}
                         >
                           常规参考
                         </button>
                         <button
+                          title="本地模拟示例：$15 / $1.5 / $75"
                           onClick={() => applyPreset(["15", "1.5", "75"])}
                         >
                           高阶参考
@@ -1194,7 +1201,9 @@ function App() {
                       </div>
                     </div>
                     <p>
-                      自行输入或选用模拟单价，应用于当前范围全部模型，仅存于当前浏览器。留空关闭估算。
+                      「常规参考」（$2.5 / $0.25 / $10）与「高阶参考」（$15 /
+                      $1.5 /
+                      $75）仅为本地模拟示例数字，并非厂商公布定价；可自行输入或留空关闭估算，仅存于当前浏览器。
                     </p>
                     <div className="fields">
                       {["未缓存输入", "缓存输入", "输出"].map((k, i) => (

@@ -12,6 +12,7 @@ import { join } from "node:path";
 import { zstdCompressSync } from "node:zlib";
 import { Store } from "../packages/storage.ts";
 import { report } from "../packages/analytics.ts";
+import { VERSION } from "../packages/core.ts";
 import { runCli } from "../apps/cli.ts";
 import {
   meta,
@@ -418,7 +419,7 @@ describe("claude adapter and diagnostics", () => {
         AGENTLENS_HOME: homeDir,
       };
       const textOut = await runCli(["--days", "7"], env);
-      expect(textOut).toContain("AgentLens v0.2.0");
+      expect(textOut).toContain(`AgentLens v${VERSION}`);
       expect(textOut).toContain("Codex 1, Claude Code 1");
       const jsonOut = JSON.parse(await runCli(["--days=7", "--json"], env));
       expect(jsonOut.windowDays).toBe(7);
@@ -429,5 +430,30 @@ describe("claude adapter and diagnostics", () => {
       rmSync(srcDir, { recursive: true, force: true });
       rmSync(homeDir, { recursive: true, force: true });
     }
+  });
+  it("does not count unrelated non-rollout JSONL files as Claude Code logs", async () => {
+    writeFileSync(file, meta("codex-only") + req("cx-only", 300));
+    writeFileSync(
+      join(dir, "history.jsonl"),
+      JSON.stringify({ session_id: "abc", ts: Date.now(), text: "ignored" }) +
+        "\n",
+    );
+    writeFileSync(
+      join(dir, "notes.jsonl"),
+      JSON.stringify({ arbitrary: true }) + "\n",
+    );
+    const first = await run();
+    expect(first.source).toMatchObject({
+      files: 1,
+      errors: 0,
+      agents: { codex: 1, claude: 0 },
+    });
+    // Cached scan path (unchanged size and mtime) must also keep unrecognized files excluded
+    const cached = await run();
+    expect(cached.source).toMatchObject({
+      files: 1,
+      errors: 0,
+      agents: { codex: 1, claude: 0 },
+    });
   });
 });
