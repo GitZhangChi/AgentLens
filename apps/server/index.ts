@@ -1,18 +1,29 @@
 import { createServer } from "node:http";
-import { resolve, join, extname, sep } from "node:path";
-import { mkdirSync, readFile } from "node:fs";
+import { delimiter, resolve, join, extname, sep } from "node:path";
+import { existsSync, mkdirSync, readFile } from "node:fs";
 import { homedir } from "node:os";
 import { Store } from "../../packages/storage.ts";
 import { report } from "../../packages/analytics.ts";
+
 process.umask(0o077);
 const env = process.env;
-const root = resolve(
-  env.AGENTLENS_SOURCE ??
-    join(env.CODEX_HOME || join(homedir(), ".codex"), "sessions"),
-);
+const configured = env.AGENTLENS_SOURCE
+  ? env.AGENTLENS_SOURCE.split(delimiter)
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .map((s) => resolve(s))
+  : null;
+const defaults = [
+  resolve(join(env.CODEX_HOME || join(homedir(), ".codex"), "sessions")),
+  resolve(
+    join(env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude"), "projects"),
+  ),
+];
 const home = resolve(env.AGENTLENS_HOME ?? join(homedir(), ".agentlens"));
-if (home === root || home.startsWith(root + sep))
-  throw Error("Use a separate index directory");
+for (const r of configured ?? defaults)
+  if (home === r || home.startsWith(r + sep))
+    throw Error("Use a separate index directory");
+
 mkdirSync(home, { recursive: true, mode: 0o700 });
 const store = new Store(join(home, "index-v1.sqlite"));
 const port = Number(env.AGENTLENS_PORT || 4317);
@@ -31,7 +42,8 @@ async function refresh() {
   if (busy) return;
   busy = true;
   try {
-    await store.scan(root);
+    const roots = configured ?? defaults.filter((d) => existsSync(d));
+    await store.scan(roots);
     store.source.demo = env.AGENTLENS_DEMO === "1";
     cache.clear();
   } finally {
@@ -63,13 +75,19 @@ createServer((req, res) => {
     if (url.pathname === "/api/report") {
       const days = Number(url.searchParams.get("days") || 7);
       const id = url.searchParams.get("id") || "";
-      if (![1, 7, 30].includes(days) || !/^([a-f0-9]{24})?$/.test(id)) {
+      const compare = url.searchParams.get("compare") || "";
+      if (
+        ![1, 7, 30].includes(days) ||
+        !/^([a-f0-9]{24})?$/.test(id) ||
+        !/^([a-f0-9]{24})?$/.test(compare)
+      ) {
         res.writeHead(400).end();
         return;
       }
       const data =
-        (!id && cache.get(days)) || JSON.stringify(report(store, days, id));
-      if (!id) cache.set(days, data);
+        (!id && !compare && cache.get(days)) ||
+        JSON.stringify(report(store, days, id, compare));
+      if (!id && !compare) cache.set(days, data);
       res.setHeader("Content-Type", "application/json");
       res.end(data);
       return;

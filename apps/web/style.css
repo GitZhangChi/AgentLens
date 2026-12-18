@@ -591,17 +591,98 @@ td:last-child {
   gap: 15px;
 }
 .data b {
+  display: block;
   font-size: 20px;
+  margin: 4px 0 2px;
+}
+.wrap-controls {
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.controls {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.inline-icon {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  vertical-align: middle;
+}
+.compare-legend {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--sub);
+  margin-top: 8px;
+}
+.compare-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+.compare-legend i {
+  width: 9px;
+  height: 9px;
+  border-radius: 3px;
+}
+.compare-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+  margin-top: 18px;
+}
+.compare-cell {
+  padding: 13px 15px;
+  border: 1px solid var(--edge);
+  border-radius: 11px;
+  background: var(--bg);
+  min-width: 0;
+}
+.compare-cell > div {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 6px;
+}
+.compare-cell b {
+  font-size: 17px;
+}
+.compare-cell span {
+  font-size: 12px;
+  color: var(--sub);
+}
+.compare-cell em {
+  margin-left: auto;
+}
+.delta {
+  color: var(--sub);
+  font-size: 12px;
 }
 .hint {
   width: 100%;
   border-top: 1px solid var(--edge);
   padding: 18px 8px;
   text-align: left;
-  gap: 26px;
+  gap: 18px;
+}
+.hint-main {
+  display: flex;
+  align-items: center;
+  gap: 22px;
+  flex: 1;
+  min-width: 0;
+  text-align: left;
 }
 .hint span {
   flex: 1;
+  min-width: 0;
 }
 .hint small {
   margin-top: 5px;
@@ -755,14 +836,28 @@ td:last-child {
     display: none;
   }
   .hint {
-    gap: 12px;
+    gap: 10px;
     font-size: 12px;
+    flex-wrap: wrap;
+  }
+  .hint-main {
+    gap: 12px;
+  }
+  .compare-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .select select {
+    max-width: 210px;
   }
   .data b {
     font-size: 16px;
   }
   .title {
     flex-wrap: wrap;
+  }
+  .seg {
+    flex-wrap: wrap;
+    max-width: 100%;
   }
   .seg button {
     padding-inline: 9px;

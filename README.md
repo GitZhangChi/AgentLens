@@ -2,13 +2,13 @@
 
 [![CI](https://github.com/GitZhangChi/AgentLens/actions/workflows/ci.yml/badge.svg)](https://github.com/GitZhangChi/AgentLens/actions/workflows/ci.yml) · [MIT](LICENSE)
 
-A local-first Codex profiler with a Chinese UI. Follow an unusual day down to a session, inspect request size and review repeated tool calls. No API keys or cloud service.
+A local-first Codex and Claude Code usage profiler with a Chinese UI and CLI. Follow an unusual day down to a session, compare two runs side-by-side, trace context spikes or cache drops, and review repeated or slow tool calls. No API keys or cloud service.
 
-AgentLens 让你从一天的用量峰值找到具体会话，对照输入增长、重复工具调用与大段返回，决定下一轮该怎样缩小上下文。
+AgentLens 让你从一天的用量峰值定位到具体会话，并排对比两次任务的输入增长曲线，排查重复工具调用、大段返回、单步输入暴增与缓存骤降，决定下一轮该怎样收敛上下文。
 
 ![AgentLens dashboard with synthetic sessions](docs/preview.png)
 
-*The screenshot uses synthetic sessions. 截图由独立测试目录中的合成数据生成。*
+_The screenshot uses synthetic sessions. 截图由独立测试目录中的合成数据生成。_
 
 ## Run locally
 
@@ -22,28 +22,36 @@ npm start
 
 Open [127.0.0.1:4317](http://127.0.0.1:4317/). Stop with Ctrl+C. The first scan completes before the server listens. Later scans check for changes every 15 seconds. With no logs the UI shows an empty state.
 
-To try only synthetic data after building, run `npm run demo` and visit [127.0.0.1:4329](http://127.0.0.1:4329/). The demo runs independently in a temporary directory.
+For a quick terminal summary without starting the web server:
+
+```sh
+npm run report
+npm run report -- --days 30
+npm run report -- --days 7 --json
+```
+
+To try only synthetic data after building, run `npm run demo` and visit [127.0.0.1:4329](http://127.0.0.1:4329/). The demo runs independently in a temporary directory with synthetic Codex and Claude Code logs.
 
 ## 用法
 
-- **用量概览**。选择今天、近 7 天或近 30 天，切换项目或模型分布。当日尚未结束，请留意部分日期的用量。
-- **会话列表 → 调用时间线**。用 Ctrl+K 按匿名编号或模型搜索，点会话查看每次请求的输入和工具返回。会话上的模型是最后一次请求的模型。
-- **工具检查 → 上下文诊断**。筛选相同参数调用与至少 32 KiB 的返回。检查轮询是否必要，在下一次相似任务中限制返回字段或行数。重复不一定意味着浪费。
-- **设置 → Token 分析**。可输入统一的每百万 Token 单价模拟 API 费用。缓存输入包含在输入中，推理输出包含在输出中。模拟值无法反映订阅账单。
+- **用量概览**。选择今天、近 7 天或近 30 天，按项目、模型或来源（Codex / Claude Code）切换分布，查看包含推理输出子集的趋势曲线。同一项目目录在双端自动归并为同一匿名项目编号。
+- **会话列表 → 调用时间线 & 会话对比**。用 Ctrl+K 搜索，或按来源筛选，支持按 Token 总量、未缓存输入、输入峰值、单步暴增、工具调用和最后活动排序。进入会话后可选择另一条会话并排对比双线输入增长曲线与核心指标差值，也可按请求、工具、重复、大返回与暴增筛选明细。
+- **工具检查 → 上下文诊断**。参数经 JSON 键序归一化后计算匿名指纹；支持按调用次数、返回总大小、相同参数、累计耗时与单次最慢排序，并综合识别 ≥32 KiB 大返回、≥16K 单步输入暴增与中途缓存命中骤降。
+- **设置 → Token 分析 & 脱敏导出**。可输入或一键选用模拟单价估算 API 费用与缓存命中节省额（缓存输入包含在输入内，推理输出包含在输出内；模拟值无法反映订阅账单），并支持导出仅含匿名聚合指标的 JSON 摘要。
 
 ## Data and privacy
 
 The server listens on IPv4 loopback only. No account or menu permissions are required. Other processes on the same computer may reach the local port. Do not expose it over a network.
 
-| Variable | Default |
-| --- | --- |
-| AGENTLENS_SOURCE | CODEX_HOME/sessions or ~/.codex/sessions |
-| AGENTLENS_HOME | ~/.agentlens (local SQLite index) |
-| AGENTLENS_PORT | 4317 |
+| Variable         | Default                                                                                                                                             |
+| ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| AGENTLENS_SOURCE | Active `CODEX_HOME/sessions` (`~/.codex/sessions`) and `CLAUDE_CONFIG_DIR/projects` (`~/.claude/projects`), or path-delimiter separated directories |
+| AGENTLENS_HOME   | `~/.agentlens` (local SQLite index)                                                                                                                 |
+| AGENTLENS_PORT   | `4317`                                                                                                                                              |
 
-The source is read-only. Session text, tool arguments and outputs are processed in memory. The local index stores pseudonymous IDs, keyed fingerprints, timestamps, model and tool names, sizes and counts. Treat this data as private. Use a separate index directory for each source. To reset the index, stop the server and remove only its index-v1.sqlite files. Browser preferences live in local storage.
+The source is read-only. Session text, tool arguments and outputs are processed in memory. The local index stores pseudonymous IDs, keyed fingerprints, timestamps, agent/model/tool names, durations, sizes and counts. Treat this data as private. Use a separate index directory for each source set. To reset the index, stop the server and remove only its `index-v1.sqlite` files. Browser preferences live in local storage.
 
-Only the active sessions directory is scanned. CLI log formats can change. Usage measures observed requests, including reused input. Partial files and unexplained gaps are possible. See [data source notes](docs/data-source.md), [architecture](ARCHITECTURE.md), [roadmap](ROADMAP.md) and [security](SECURITY.md).
+Only active session directories are scanned by default. CLI log formats can change. Usage measures observed requests, including reused input. Partial files and unexplained gaps are possible. See [data source notes](docs/data-source.md), [architecture](ARCHITECTURE.md), [roadmap](ROADMAP.md) and [security](SECURITY.md).
 
 ## Development
 

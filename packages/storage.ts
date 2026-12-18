@@ -1,67 +1,113 @@
 import { DatabaseSync } from "node:sqlite";
 import { createReadStream } from "node:fs";
 import { stat, readdir } from "node:fs/promises";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { createZstdDecompress } from "node:zlib";
 import { randomBytes } from "node:crypto";
 import { decode, initial, mask } from "./codex.ts";
-import type { State, AgentEvent, Source } from "./core.ts";
+import { decodeClaude } from "./claude.ts";
+import type { AgentKind, State, AgentEvent, Source } from "./core.ts";
 
-async function* files(path: string): AsyncGenerator<string> {
-  for (const entry of await readdir(path, { withFileTypes: true })) {
+async function* files(
+  path: string,
+  onSkip: () => void,
+): AsyncGenerator<string> {
+  let entries;
+  try {
+    entries = await readdir(path, { withFileTypes: true });
+  } catch {
+    onSkip();
+    return;
+  }
+  for (const entry of entries) {
+    if (entry.name.startsWith(".")) continue;
     const file = join(path, entry.name);
-    if (entry.isDirectory()) yield* files(file);
-    else if (entry.isFile() && /^rollout-.*\.jsonl(\.zst)?$/.test(entry.name))
-      yield file;
+    if (entry.isDirectory()) yield* files(file, onSkip);
+    else if (entry.isFile() && /\.jsonl(\.zst)?$/.test(entry.name)) yield file;
   }
 }
+
 export class Store {
   db: DatabaseSync;
   salt: string;
-  source: Source = { files: 0, unpaired: 0, skipped: 0, errors: 0, updated: 0 };
+  source: Source = {
+    files: 0,
+    unpaired: 0,
+    skipped: 0,
+    errors: 0,
+    updated: 0,
+    agents: { codex: 0, claude: 0 },
+  };
   constructor(path: string) {
     const db = (this.db = new DatabaseSync(path));
-    db.exec(`PRAGMA journal_mode=WAL;
- CREATE TABLE IF NOT EXISTS config(salt TEXT);
- CREATE TABLE IF NOT EXISTS files(id TEXT PRIMARY KEY,bytes INTEGER,modified REAL,offset INTEGER,state TEXT,project TEXT,modern INTEGER);
- CREATE TABLE IF NOT EXISTS events(file TEXT,key TEXT,sid TEXT,ts INTEGER,kind TEXT,name TEXT,input INTEGER,cached INTEGER,output INTEGER,size INTEGER,link TEXT,fingerprint TEXT,legacy INTEGER,PRIMARY KEY(file,key));
- CREATE INDEX IF NOT EXISTS timeline ON events(ts);`);
+    db.exec("PRAGMA journal_mode=WAL;");
+    const ver = Number(
+      (db.prepare("PRAGMA user_version").get() as { user_version?: number })
+        ?.user_version ?? 0,
+    );
+    if (ver < 2) {
+      db.exec(`DROP TABLE IF EXISTS events;
+        DROP TABLE IF EXISTS files;
+        PRAGMA user_version=2;`);
+    }
+    db.exec(`CREATE TABLE IF NOT EXISTS config(salt TEXT);
+      CREATE TABLE IF NOT EXISTS files(id TEXT PRIMARY KEY,bytes INTEGER,modified REAL,offset INTEGER,state TEXT,project TEXT,modern INTEGER,agent TEXT);
+      CREATE TABLE IF NOT EXISTS events(file TEXT,key TEXT,sid TEXT,ts INTEGER,kind TEXT,name TEXT,input INTEGER,cached INTEGER,output INTEGER,reasoning INTEGER,size INTEGER,link TEXT,fingerprint TEXT,legacy INTEGER,PRIMARY KEY(file,key));
+      CREATE INDEX IF NOT EXISTS timeline ON events(ts);`);
     if (!db.prepare("SELECT * FROM config").get())
       db.prepare("INSERT INTO config VALUES(?)").run(
         randomBytes(32).toString("hex"),
       );
     this.salt = String(db.prepare("SELECT salt FROM config").get()!.salt);
   }
-  async scan(dir: string) {
+  async scan(input: string | string[]) {
+    const dirs = Array.isArray(input) ? input : [input];
     const db = this.db;
     const keep = new Set<string>();
-    const summary = {
+    const summary: Source = {
       files: 0,
       unpaired: 0,
       errors: 0,
       skipped: 0,
       updated: Date.now(),
+      agents: { codex: 0, claude: 0 },
     };
-    const insert = db.prepare(
-      "INSERT OR IGNORE INTO events VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+    const upsert = db.prepare(
+      `INSERT INTO events VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+       ON CONFLICT(file,key) DO UPDATE SET
+         name=CASE WHEN excluded.name!='unknown' AND excluded.name!='' THEN excluded.name ELSE events.name END,
+         input=MAX(events.input,excluded.input),
+         cached=MAX(events.cached,excluded.cached),
+         output=MAX(events.output,excluded.output),
+         reasoning=MAX(events.reasoning,excluded.reasoning),
+         size=MAX(events.size,excluded.size)`,
     );
-    try {
-      for await (const file of files(dir)) {
+    for (const dir of dirs) {
+      for await (const file of files(dir, () => summary.skipped++)) {
         const id = mask(file, this.salt);
+        if (keep.has(id)) continue;
         keep.add(id);
+        const agent: AgentKind = /^rollout-/.test(basename(file))
+          ? "codex"
+          : "claude";
         try {
           const { size, mtimeMs } = await stat(file);
           const old = db.prepare("SELECT * FROM files WHERE id=?").get(id);
           if (old?.bytes === size && old.modified === mtimeMs) {
-            summary.unpaired += JSON.parse(String(old.state)).unpaired ?? 0;
-            summary.errors += JSON.parse(String(old.state)).errors;
+            const st = JSON.parse(String(old.state)) as State;
+            summary.unpaired += st.unpaired ?? 0;
+            summary.errors += st.errors;
             summary.files++;
+            summary.agents[st.agent || agent]++;
             continue;
           }
           const zipped = file.endsWith(".zst");
           const append = old && !zipped && size > Number(old.bytes);
           let offset = append ? Number(old.offset) : 0;
-          const s: State = append ? JSON.parse(String(old.state)) : initial(id);
+          const s: State = append
+            ? (JSON.parse(String(old.state)) as State)
+            : initial(id, agent);
+          const parse = s.agent === "claude" ? decodeClaude : decode;
           db.exec("BEGIN");
           if (!append) db.prepare("DELETE FROM events WHERE file=?").run(id);
           if (size > 0) {
@@ -88,9 +134,8 @@ export class Store {
                     chunks.length === 1
                       ? part.toString("utf8")
                       : Buffer.concat(chunks).toString("utf8");
-                  const e = decode(line, s, this.salt);
-                  if (e)
-                    insert.run(
+                  for (const e of parse(line, s, this.salt))
+                    upsert.run(
                       id,
                       e.key,
                       e.sid,
@@ -100,6 +145,7 @@ export class Store {
                       e.input,
                       e.cached,
                       e.output,
+                      e.reasoning,
                       e.size,
                       e.link,
                       e.fingerprint,
@@ -114,7 +160,9 @@ export class Store {
             }
             if (zipped && length) s.errors++;
           }
-          db.prepare("INSERT OR REPLACE INTO files VALUES(?,?,?,?,?,?,?)").run(
+          db.prepare(
+            "INSERT OR REPLACE INTO files VALUES(?,?,?,?,?,?,?,?)",
+          ).run(
             id,
             size,
             mtimeMs,
@@ -122,35 +170,38 @@ export class Store {
             JSON.stringify(s),
             s.project,
             +s.modern,
+            s.agent,
           );
           db.exec("COMMIT");
           summary.unpaired += s.unpaired ?? 0;
           summary.errors += s.errors;
           summary.files++;
+          summary.agents[s.agent]++;
         } catch {
           if (db.isTransaction) db.exec("ROLLBACK");
           summary.skipped++;
         }
       }
-      for (const row of db.prepare("SELECT id FROM files").all())
-        if (!keep.has(String(row.id))) {
-          db.prepare("DELETE FROM events WHERE file=?").run(row.id);
-          db.prepare("DELETE FROM files WHERE id=?").run(row.id);
-        }
-    } catch {
-      summary.skipped++;
     }
+    for (const row of db.prepare("SELECT id FROM files").all())
+      if (!keep.has(String(row.id))) {
+        db.prepare("DELETE FROM events WHERE file=?").run(row.id);
+        db.prepare("DELETE FROM files WHERE id=?").run(row.id);
+      }
     this.source = summary;
   }
   *events(start: number, end: number) {
     const q = this.db.prepare(
-      "SELECT e.*,f.project FROM events e JOIN files f ON e.file=f.id WHERE ts>=? AND ts<? AND (legacy=0 OR modern=0) ORDER BY ts,e.rowid",
+      "SELECT e.*,f.project,f.agent FROM events e JOIN files f ON e.file=f.id WHERE ts>=? AND ts<? AND (legacy=0 OR modern=0) ORDER BY ts,CASE kind WHEN 'result' THEN 1 ELSE 0 END,output DESC,e.rowid",
     );
     const seen = new Set();
     for (const row of q.iterate(start, end)) {
       if (seen.has(row.key)) continue;
       seen.add(row.key);
-      yield row as unknown as AgentEvent & { project: string };
+      yield row as unknown as AgentEvent & {
+        project: string;
+        agent: AgentKind;
+      };
     }
   }
 }
