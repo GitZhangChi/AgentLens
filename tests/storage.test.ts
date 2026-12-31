@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { zstdCompressSync } from "node:zlib";
 import { Store } from "../packages/storage.ts";
-import { report } from "../packages/analytics.ts";
+import { InvalidBucket, report } from "../packages/analytics.ts";
 import { VERSION } from "../packages/core.ts";
 import { runCli } from "../apps/cli.ts";
 import {
@@ -93,6 +93,96 @@ describe("accounting", () => {
     );
     await run();
     expect(report(store, 1).sessions[0].total).toBe(100);
+  });
+});
+describe("trend drill-down", () => {
+  it("matches the local day including cross-year sessions, both traces and deduplicated copies", async () => {
+    const start = +new Date(2026, 11, 31);
+    const end = +new Date(2027, 0, 1);
+    const now = new Date(end + 10);
+    writeFileSync(
+      file,
+      meta("one") +
+        req("before", 90000, start - 1) +
+        req("first", 200, start) +
+        tool(1, start + 1) +
+        req("last", 300, end - 1) +
+        req("next", 90000, end),
+    );
+    writeFileSync(
+      join(dir, "rollout-copy.jsonl"),
+      meta("one") + req("before", 90000, start + 3),
+    );
+    writeFileSync(
+      join(dir, "example.jsonl"),
+      claudeAssistant({ id: "other", time: start + 4 }),
+    );
+    await store.scan(dir);
+    for (const days of [7, 30]) {
+      const full = report(store, days, "", "", now);
+      const [first, second] = full.sessions;
+      const point = full.points.at(-2)!;
+      expect(point).toMatchObject({
+        bucket: "2026-12-31",
+        count: 3,
+        total: 1800,
+      });
+      const scoped = report(
+        store,
+        days,
+        first.id,
+        second.id,
+        now,
+        point.bucket,
+      );
+      expect(scoped.points).toEqual([point]);
+      expect(scoped.sessions.map((s) => s.total)).toEqual([1280, 520]);
+      expect(scoped.agents).toEqual({ codex: 520, claude: 1280 });
+      expect(scoped.tools[0]).toMatchObject({ paired: 1, large: 1 });
+      expect(scoped.trace.map((r) => r.ts)).toEqual([
+        start,
+        start + 1,
+        end - 1,
+      ]);
+      expect(scoped.compareTrace.map((r) => r.ts)).toEqual([start + 4]);
+      expect(scoped.trace[0].delta).toBe(0);
+    }
+  });
+  it("isolates hour boundaries, partial hours and empty hours without borrowing tool results", async () => {
+    const hour = +new Date(2027, 0, 1, 9);
+    const now = new Date(hour + 5);
+    writeFileSync(
+      file,
+      meta() +
+        req("eight", 700, hour - 1) +
+        tool(1, hour - 1) +
+        req("nine", 200, hour) +
+        req("now", 150, +now) +
+        req("future", 500, +now + 1),
+    );
+    await store.scan(dir);
+    const full = report(store, 1, "", "", now);
+    const at = (bucket: string) =>
+      report(store, 1, full.sessions[0].id, "", now, bucket);
+    const eight = at("2027-01-01T08");
+    expect(eight.tools[0]).toMatchObject({ calls: 1, paired: 0 });
+    expect(eight.sessions[0].total).toBe(710);
+    const nine = at("2027-01-01T09");
+    expect(nine.points).toEqual([full.points[9]]);
+    expect(nine.sessions[0]).toMatchObject({ total: 370, count: 2, tools: 0 });
+    expect(nine.trace.map((t) => t.ts)).toEqual([hour, +now]);
+    expect(at("2027-01-01T00").sessions).toHaveLength(0);
+    for (const invalid of [
+      "2027-01-01",
+      "2026-12-31T09",
+      "2027-01-01T24",
+      "09:00",
+    ]) {
+      expect(() => at(invalid)).toThrow(InvalidBucket);
+    }
+    expect(() => report(store, 7, "", "", now, "2027-01-01T09")).toThrow(
+      InvalidBucket,
+    );
   });
 });
 describe("index", () => {

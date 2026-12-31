@@ -67,6 +67,7 @@ export type Item = {
   legacy: number;
 };
 export type Point = {
+  bucket: string;
   label: string;
   input: number;
   cached: number;

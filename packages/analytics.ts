@@ -4,26 +4,33 @@ import type { Store } from "./storage.ts";
 const SPIKE_TOKENS = 16384;
 const CACHE_FLOOR = 8192;
 
+export class InvalidBucket extends RangeError {}
+
+const pad = (n: number) => String(n).padStart(2, "0");
+const localDay = (d: Date) =>
+  `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+
 export function report(
   store: Store,
   days: number,
   selection = "",
   compare = "",
   now = new Date(),
+  bucket = "",
 ): Report {
   const date = new Date(now);
-  date.setHours(0, 0, 0, 0);
   date.setDate(date.getDate() - days + 1);
-  const start = +date;
-  const points: Point[] = [],
-    index = new Map<string, Point>();
-  const label = (d: Date) =>
-    days === 1
-      ? String(d.getHours()).padStart(2, "0") + ":00"
-      : d.getMonth() + 1 + "/" + d.getDate();
+  const points: Point[] = [];
+  // Civil-time boundaries keep both occurrences of a repeated hour together.
+  const starts: number[] = [];
   for (let i = 0; i < (days === 1 ? 24 : days); i++) {
+    starts.push(new Date(date).setHours(days === 1 ? i : 0, 0, 0, 0));
     const point: Point = {
-      label: days === 1 ? String(i).padStart(2, "0") + ":00" : label(date),
+      bucket: localDay(date) + (days === 1 ? "T" + pad(i) : ""),
+      label:
+        days === 1
+          ? pad(i) + ":00"
+          : date.getMonth() + 1 + "/" + date.getDate(),
       input: 0,
       cached: 0,
       output: 0,
@@ -32,9 +39,11 @@ export function report(
       count: 0,
     };
     points.push(point);
-    index.set(point.label, point);
     if (days !== 1) date.setDate(date.getDate() + 1);
   }
+  starts.push(new Date(now).setHours(24, 0, 0, 0));
+  const selected = points.findIndex((p) => p.bucket === bucket);
+  if (bucket && selected < 0) throw new InvalidBucket();
   const sessions = new Map<string, Item>(),
     tools = new Map<string, Tool>(),
     seen = new Set<string>(),
@@ -48,7 +57,12 @@ export function report(
   const trace: Trace[] = [],
     compareTrace: Trace[] = [],
     links = new Map<string, { item: Item; tool: Tool; row: Trace }>();
-  for (const e of store.events(start, +now + 1)) {
+  // Deduplicate over the parent window before narrowing to the selected bucket.
+  const window = bucket
+    ? { start: starts[selected], end: starts[selected + 1] }
+    : undefined;
+  let cursor = Math.max(0, selected);
+  for (const e of store.events(starts[0], +now + 1, window)) {
     if (e.kind === "result") {
       const link = links.get(e.link);
       if (link) {
@@ -74,7 +88,7 @@ export function report(
       agent: e.agent || "codex",
       project: e.project,
       ts: e.ts,
-      model: e.name,
+      model: "unknown",
       total: 0,
       input: 0,
       cached: 0,
@@ -167,21 +181,23 @@ export function report(
       cached: e.cached,
       compacted: false,
     });
-    const point = index.get(label(new Date(e.ts)));
+    // Store.events is ordered, so only advance when crossing a boundary.
+    while (e.ts >= starts[cursor + 1]) cursor++;
+    const point = points[cursor];
     const model = (models[e.name] ??= {
       input: 0,
       cached: 0,
       output: 0,
       reasoning: 0,
     });
-    const targets: Usage[] = point ? [point, item, model] : [item, model];
+    const targets: Usage[] = [point, item, model];
     for (const x of targets) {
       x.input += e.input;
       x.cached += e.cached;
       x.output += e.output;
       x.reasoning += e.reasoning;
     }
-    for (const x of point ? [point, item] : [item]) {
+    for (const x of [point, item]) {
       x.total += e.input + e.output;
       x.count++;
     }
@@ -197,7 +213,7 @@ export function report(
     selection,
     compare,
     source: store.source,
-    points,
+    points: bucket ? [points[selected]] : points,
     trace,
     compareTrace,
     sessions: [...sessions.values()].sort((a, b) => b.total - a.total),

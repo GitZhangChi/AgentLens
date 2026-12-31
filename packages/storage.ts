@@ -76,6 +76,7 @@ export class Store {
     const upsert = db.prepare(
       `INSERT INTO events VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)
        ON CONFLICT(file,key) DO UPDATE SET
+         ts=MIN(events.ts,excluded.ts),
          name=CASE WHEN excluded.name!='unknown' AND excluded.name!='' THEN excluded.name ELSE events.name END,
          input=MAX(events.input,excluded.input),
          cached=MAX(events.cached,excluded.cached),
@@ -195,14 +196,39 @@ export class Store {
       }
     this.source = summary;
   }
-  *events(start: number, end: number) {
+  *events(start: number, end: number, focus?: { start: number; end: number }) {
+    // Restrict window functions to duplicate keys. Keep the earliest copy's
+    // position and metadata, moving results after calls at the same timestamp.
     const q = this.db.prepare(
-      "SELECT e.*,f.project,f.agent FROM events e JOIN files f ON e.file=f.id WHERE ts>=? AND ts<? AND (legacy=0 OR modern=0) ORDER BY ts,CASE kind WHEN 'result' THEN 1 ELSE 0 END,output DESC,e.rowid",
+      `WITH eligible AS NOT MATERIALIZED (
+         SELECT e.*, e.rowid AS seq, f.project, f.agent
+         FROM events e JOIN files f ON e.file=f.id
+         WHERE ts >= $start AND ts < $end AND (legacy=0 OR modern=0)
+       ), copies AS (
+         SELECT seq, ROW_NUMBER() OVER (PARTITION BY key ORDER BY ts, seq) AS position,
+                MAX(input) OVER by_key AS input, MAX(cached) OVER by_key AS cached,
+                MAX(output) OVER by_key AS output, MAX(reasoning) OVER by_key AS reasoning,
+                MAX(size) OVER by_key AS size
+         FROM eligible WHERE key IN (
+           SELECT key FROM events WHERE ts >= $start AND ts < $end
+           GROUP BY key HAVING COUNT(*) > 1
+         )
+         WINDOW by_key AS (PARTITION BY key)
+       )
+       SELECT e.file, e.key, e.sid, e.ts, e.kind, e.name,
+              COALESCE(c.input, e.input) AS input, COALESCE(c.cached, e.cached) AS cached,
+              COALESCE(c.output, e.output) AS output, COALESCE(c.reasoning, e.reasoning) AS reasoning,
+              COALESCE(c.size, e.size) AS size, e.link, e.fingerprint, e.legacy, e.project, e.agent
+       FROM eligible e LEFT JOIN copies c ON e.seq=c.seq
+       WHERE e.ts >= $from AND e.ts < $until AND (c.position IS NULL OR c.position=1)
+       ORDER BY e.ts, e.kind='result', e.seq`,
     );
-    const seen = new Set();
-    for (const row of q.iterate(start, end)) {
-      if (seen.has(row.key)) continue;
-      seen.add(row.key);
+    for (const row of q.iterate({
+      start,
+      end,
+      from: focus?.start ?? start,
+      until: focus?.end ?? end,
+    })) {
       yield row as unknown as AgentEvent & {
         project: string;
         agent: AgentKind;

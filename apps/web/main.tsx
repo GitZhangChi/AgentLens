@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useEffectEvent, useRef } from "react";
 import { createRoot } from "react-dom/client";
 import {
   QueryClient,
@@ -19,6 +19,8 @@ import {
   ChevronRight,
   ArrowUpRight,
   ArrowRight,
+  ArrowLeft,
+  X,
   Database,
   PanelLeft,
   CalendarDays,
@@ -40,6 +42,7 @@ import {
   type Report,
 } from "../../packages/core";
 import { Chart, Split, colors, fmt, pct, bytes, dur } from "./charts";
+import { Trend, metrics } from "./trend";
 import "./style.css";
 
 const routes = [
@@ -72,24 +75,46 @@ const icons = [
 const agentName = (a: AgentKind | string) =>
   a === "claude" ? "Claude Code" : "Codex";
 const short = (id: string) => "#" + id.slice(-7);
-const num = (x: number) => x.toLocaleString("en");
-const date = (x: number) =>
-  new Date(x).toLocaleString("zh-CN", {
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: false,
-  });
+const num = new Intl.NumberFormat("en").format;
+const date = new Intl.DateTimeFormat("zh-CN", {
+  month: "2-digit",
+  day: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+  hour12: false,
+}).format;
 const deltaText = (curr: number, base: number) => {
   if (curr === base) return "持平";
   if (!base) return curr > 0 ? "新增" : "—";
   const ratio = ((curr - base) / base) * 100;
   return (ratio > 0 ? "+" : "") + ratio.toFixed(1) + "%";
 };
-const go = (page: number, id = "", cmp = "") =>
-  (location.hash =
-    routes[page] + (id ? "/" + id + (cmp ? "/" + cmp : "") : ""));
+const sessionSorts = [
+  ...metrics,
+  { key: "peak", label: "输入峰值", value: (s: Item) => s.peak },
+  { key: "delta", label: "单步暴增", value: (s: Item) => s.maxDelta },
+  { key: "tools", label: "工具调用", value: (s: Item) => s.tools },
+  { key: "time", label: "最后活动", value: (s: Item) => s.ts },
+];
+const baseColumns = sessionSorts.filter(({ key }) =>
+  ["total", "hit", "peak", "tools", "time"].includes(key),
+);
+
+function formatColumn(key: string, value: number, row: Item) {
+  switch (key) {
+    case "time":
+      return date(value);
+    case "hit":
+      return row.input ? pct(value / 100) : "—";
+    case "tools":
+    case "count":
+      return num(value);
+    default:
+      return fmt(value);
+  }
+}
+
+class ExpiredBucket extends Error {}
 
 function exportSnapshot(d: Report, days: number) {
   const payload = {
@@ -116,20 +141,57 @@ function exportSnapshot(d: Report, days: number) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-function App() {
-  const [hash, setHash] = useState(location.hash);
-  const [path, id = "", cmp = ""] = hash.slice(1).split("/");
+function readRoute() {
+  const [route, query] = location.hash.slice(1).split("?");
+  const [path, id = "", cmp = ""] = route.split("/");
   const page = Math.max(0, routes.indexOf(path));
-  const [days, setDays] = useState(7),
-    [dark, setDark] = useState(localStorage.theme === "dark"),
+  const params = new URLSearchParams(query);
+  const days = [1, 7, 30].find((n) => String(n) === params.get("days")) ?? 7;
+  const bucket = page === 1 || page === 2 ? params.get("bucket") || "" : "";
+  const focusMetric = Math.max(
+    0,
+    metrics.findIndex((m) => m.key === params.get("metric")),
+  );
+  const fromTokens = page === 3 || params.get("from") === "tokens";
+  return { page, id, cmp, days, bucket, focusMetric, fromTokens };
+}
+
+function App() {
+  const [route, setRoute] = useState(readRoute);
+  const { page, id, cmp, days, bucket, focusMetric, fromTokens } = route;
+  const [dark, setDark] = useState(localStorage.theme === "dark"),
     [menu, setMenu] = useState(false),
     [q, setQ] = useState(""),
     [traceFilter, setTraceFilter] = useState(0),
     [agentFilter, setAgentFilter] = useState<"all" | AgentKind>("all"),
-    [sessionSort, setSessionSort] = useState(0),
+    [sortOverride, setSortOverride] = useState(""),
     [toolSort, setToolSort] = useState(0),
-    [metric, setMetric] = useState(0),
+    [metric, setMetric] = useState(focusMetric),
     [mode, setMode] = useState(0);
+  const link = (
+    to: number,
+    sid = "",
+    other = "",
+    period = days,
+    focus = bucket,
+  ) => {
+    const next = new URLSearchParams();
+    if (period !== 7) next.set("days", String(period));
+    if (focus && (to === 1 || to === 2)) {
+      next.set("bucket", focus);
+      next.set("metric", metrics[bucket ? focusMetric : metric].key);
+      if (fromTokens) next.set("from", "tokens");
+    }
+    return (
+      "#" +
+      routes[to] +
+      (sid ? "/" + sid + (other ? "/" + other : "") : "") +
+      (next.size ? "?" + next : "")
+    );
+  };
+  const go = (...args: Parameters<typeof link>) => {
+    location.hash = link(...args);
+  };
   const [rates, setRates] = useState<string[]>(() => {
     try {
       const r = JSON.parse(localStorage.rates || '["","",""]');
@@ -140,43 +202,60 @@ function App() {
   });
   const search = useRef<HTMLInputElement>(null);
   const report = useQuery<Report>({
-    queryKey: [days, id, cmp],
+    queryKey: [days, id, cmp, bucket],
     queryFn: async () => {
       const params = new URLSearchParams({ days: String(days) });
       if (id) params.set("id", id);
       if (cmp && cmp !== id) params.set("compare", cmp);
+      if (bucket) params.set("bucket", bucket);
       const response = await fetch("/api/report?" + params.toString());
+      if (response.status === 400 && bucket) throw new ExpiredBucket();
       if (!response.ok) throw Error();
       return response.json();
     },
     refetchInterval: 15000,
-    retry: 1,
+    retry: (count, error) => !(error instanceof ExpiredBucket) && count < 1,
+  });
+  const openSearch = useEffectEvent(() => {
+    go(1);
+    setTimeout(() => search.current?.focus(), 150);
+  });
+  const onRouteChange = useEffectEvent(() => {
+    const next = readRoute();
+    if (next.bucket !== bucket || next.focusMetric !== focusMetric) {
+      setAgentFilter("all");
+      setSortOverride("");
+      if (next.bucket) setMetric(next.focusMetric);
+    }
+    setRoute(next);
+    setMenu(false);
+    setQ("");
+    setTraceFilter(0);
+    window.scrollTo(0, 0);
   });
   useEffect(() => {
-    const route = () => {
-      setHash(location.hash);
-      setMenu(false);
-      setQ("");
-      setTraceFilter(0);
-      window.scrollTo(0, 0);
-    };
     const key = (e: KeyboardEvent) => {
       if (e.key === "Escape") setMenu(false);
       if ((e.ctrlKey || e.metaKey) && e.key === "k") {
         e.preventDefault();
-        go(1);
-        setTimeout(() => search.current?.focus(), 150);
+        openSearch();
       }
     };
-    window.addEventListener("hashchange", route);
+    window.addEventListener("hashchange", onRouteChange);
     window.addEventListener("keydown", key);
     return () => {
-      window.removeEventListener("hashchange", route);
+      window.removeEventListener("hashchange", onRouteChange);
       window.removeEventListener("keydown", key);
     };
   }, []);
   document.documentElement.dataset.theme = dark ? "dark" : "light";
   const d = report.data;
+  if (report.error instanceof ExpiredBucket)
+    return (
+      <div className="empty">
+        该时段已不在当前范围内。<a href={link(fromTokens ? 3 : 0)}>返回趋势</a>
+      </div>
+    );
   if (!d)
     return (
       <div className="empty">
@@ -200,8 +279,7 @@ function App() {
     large = sum((x) => x.large),
     spikes = sum((x) => x.spikes),
     drops = sum((x) => x.drops);
-  const top = sessions[0],
-    pick = sessions.find((x) => x.id === id),
+  const pick = sessions.find((x) => x.id === id),
     other = cmp && cmp !== id ? sessions.find((x) => x.id === cmp) : undefined;
   const modelData = Object.fromEntries(
     Object.entries(d.models).map(([m, u]) => [m, u.input + u.output]),
@@ -219,16 +297,12 @@ function App() {
     : (source.agents?.claude ?? 0) > 0
       ? "Claude Code"
       : "Codex";
-  const series = [
-    points.map((x) => x.total),
-    points.map((x) => x.input - x.cached),
-    points.map((x) => x.output),
-    points.map((x) => x.count),
-    points.map((x) => (x.input ? (x.cached / x.input) * 100 : 0)),
-    points.map((x) => x.reasoning),
-  ];
+  const series = metrics.map((m) => points.map(m.value));
   const range =
     days === 1 ? "今天" : points[0].label + " – " + points.at(-1)!.label;
+  const measure = metrics[focusMetric];
+  const periodValue = measure.value(points[0]);
+  const showShare = !!bucket && measure.key !== "hit" && periodValue > 0;
   const validRates = rates.every(
     (x) => x.trim() && Number.isFinite(+x) && +x >= 0,
   );
@@ -241,14 +315,7 @@ function App() {
       ? (cached * (+rates[0] - +rates[1])) / 1e6
       : null;
 
-  const sessionComparators: Array<(a: Item, b: Item) => number> = [
-    (a, b) => b.total - a.total,
-    (a, b) => b.input - b.cached - (a.input - a.cached),
-    (a, b) => b.peak - a.peak,
-    (a, b) => b.maxDelta - a.maxDelta,
-    (a, b) => b.tools - a.tools,
-    (a, b) => b.ts - a.ts,
-  ];
+  const sort = sessionSorts.find((s) => s.key === sortOverride) ?? measure;
   const filtered = sessions
     .filter(
       (s) =>
@@ -258,7 +325,7 @@ function App() {
           .toLowerCase()
           .includes(q.toLowerCase()),
     )
-    .sort(sessionComparators[sessionSort] ?? sessionComparators[0]);
+    .sort((a, b) => sort.value(b) - sort.value(a));
 
   const sortedTools = [...tools].sort(
     [
@@ -271,164 +338,171 @@ function App() {
     ][toolSort] ?? ((a, b) => b.calls - a.calls),
   );
 
-  const list = (compact = false) => (
-    <section className="list card">
-      <div className="row title wrap-controls">
-        <h2>
-          {compact ? "高消耗会话" : "会话"}{" "}
-          <em>{compact ? "Top 5" : filtered.length}</em>
-        </h2>
-        {compact ? (
-          <button className="link" onClick={() => go(1)}>
-            查看全部 <ArrowRight />
-          </button>
-        ) : (
-          <div className="controls">
-            {multiAgent && (
-              <div className="seg">
-                {(
-                  [
-                    ["all", "全部"],
-                    ["codex", "Codex"],
-                    ["claude", "Claude"],
-                  ] as const
-                ).map(([k, label]) => (
-                  <button
-                    key={k}
-                    aria-pressed={agentFilter === k}
-                    onClick={() => setAgentFilter(k)}
+  const list = (compact = false) => {
+    const primary = compact ? metrics[0] : sort;
+    const columns = [
+      primary,
+      ...baseColumns.filter((column) => column !== primary),
+    ];
+    const rows = compact ? sessions.slice(0, 5) : filtered;
+    const max = rows.length ? primary.value(rows[0]) : 0;
+    return (
+      <section className="list card">
+        <div className="row title wrap-controls">
+          <h2>
+            {compact ? "高消耗会话" : "会话"}{" "}
+            <em>{compact ? "Top 5" : filtered.length}</em>
+          </h2>
+          {compact ? (
+            <button className="link" onClick={() => go(1)}>
+              查看全部 <ArrowRight />
+            </button>
+          ) : (
+            <div className="controls">
+              {multiAgent && (
+                <div className="seg">
+                  {(
+                    [
+                      ["all", "全部"],
+                      ["codex", "Codex"],
+                      ["claude", "Claude"],
+                    ] as const
+                  ).map(([k, label]) => (
+                    <button
+                      key={k}
+                      aria-pressed={agentFilter === k}
+                      onClick={() => setAgentFilter(k)}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              )}
+              <label className="select">
+                <select
+                  aria-label="会话排序"
+                  value={sort.key}
+                  onChange={(e) => setSortOverride(e.target.value)}
+                >
+                  {sessionSorts.map(({ key, label }) => (
+                    <option value={key} key={key}>
+                      {label} ↓
+                    </option>
+                  ))}
+                </select>
+                <ChevronDown />
+              </label>
+              <label className="search">
+                <Search />
+                <input
+                  ref={search}
+                  placeholder="会话、项目或模型"
+                  value={q}
+                  onChange={(e) => setQ(e.target.value)}
+                />
+              </label>
+            </div>
+          )}
+        </div>
+        <div className="overflow-x-auto">
+          <table>
+            <thead>
+              <tr>
+                <th>会话 / 项目</th>
+                {columns.map((column) => (
+                  <th
+                    key={column.key}
+                    aria-sort={primary === column ? "descending" : undefined}
                   >
-                    {label}
-                  </button>
+                    {column.label}
+                    {column === measure && showShare && " / 占比"}
+                    {primary === column && " ↓"}
+                  </th>
                 ))}
-              </div>
-            )}
-            <label className="select">
-              <select
-                aria-label="会话排序"
-                value={sessionSort}
-                onChange={(e) => setSessionSort(+e.target.value)}
-              >
-                {[
-                  "Token 总量 ↓",
-                  "未缓存输入 ↓",
-                  "输入峰值 ↓",
-                  "单步暴增 ↓",
-                  "工具调用 ↓",
-                  "最后活动 ↓",
-                ].map((t, i) => (
-                  <option value={i} key={t}>
-                    {t}
-                  </option>
-                ))}
-              </select>
-              <ChevronDown />
-            </label>
-            <label className="search">
-              <Search />
-              <input
-                ref={search}
-                placeholder="会话、项目或模型"
-                value={q}
-                onChange={(e) => setQ(e.target.value)}
-              />
-            </label>
-          </div>
-        )}
-      </div>
-      <div className="overflow-x-auto">
-        <table>
-          <thead>
-            <tr>
-              <th>会话 / 项目</th>
-              <th>模型</th>
-              <th>Token 总量 ↓</th>
-              <th>缓存命中</th>
-              <th>输入峰值</th>
-              <th>工具调用</th>
-              <th>最后活动</th>
-              <th />
-            </tr>
-          </thead>
-          <tbody>
-            {(compact ? sessions.slice(0, 5) : filtered).map((s) => (
-              <tr key={s.id} onClick={() => go(2, s.id)} className="selectable">
-                <td>
-                  <button className="cell">
-                    <span className="terminal">
-                      <Terminal />
-                    </span>
-                    <span>
-                      <b>{short(s.id)}</b>
-                      <small>
-                        {agentName(s.agent)} · 项目 {s.project}
-                      </small>
-                    </span>
-                  </button>
-                </td>
-                <td>
-                  <span className="model">{s.model}</span>
-                </td>
-                <td title={num(s.total)}>
-                  <b>{fmt(s.total)}</b>
-                  <div className="meter">
-                    <i
-                      style={{
-                        width: (100 * s.total) / (top?.total || 1) + "%",
-                      }}
-                    />
-                  </div>
-                </td>
-                <td>{s.input ? pct(s.cached / s.input) : "—"}</td>
-                <td title={num(s.peak)}>
-                  {fmt(s.peak)}{" "}
-                  {s.spikes + s.drops > 0 && (
-                    <em>{s.spikes ? "暴增" : "缓存降"}</em>
-                  )}
-                </td>
-                <td>{num(s.tools)}</td>
-                <td>{date(s.ts)}</td>
-                <td>
-                  <ChevronRight />
-                </td>
+                <th>最近模型</th>
+                <th />
               </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-      {!(compact ? sessions.length : filtered.length) && (
-        <p className="empty">没有符合条件的会话</p>
-      )}
-    </section>
-  );
+            </thead>
+            <tbody>
+              {rows.map((s) => (
+                <tr
+                  key={s.id}
+                  onClick={() => go(2, s.id)}
+                  className="selectable"
+                >
+                  <td>
+                    <button className="cell">
+                      <span className="terminal">
+                        <Terminal />
+                      </span>
+                      <span>
+                        <b>{short(s.id)}</b>
+                        <small>
+                          {agentName(s.agent)} · 项目 {s.project}
+                        </small>
+                      </span>
+                    </button>
+                  </td>
+                  {columns.map((column) => {
+                    const { key } = column;
+                    const value = column.value(s);
+                    const display = formatColumn(key, value, s);
+                    const share =
+                      showShare && column === measure
+                        ? value / periodValue
+                        : null;
+                    return (
+                      <td
+                        key={key}
+                        title={
+                          key === "time" || key === "hit"
+                            ? undefined
+                            : num(value)
+                        }
+                      >
+                        {column === primary ? <b>{display}</b> : display}
+                        {share !== null && (
+                          <span className="share">{pct(share)}</span>
+                        )}
+                        {key === "peak" && s.spikes + s.drops > 0 && (
+                          <em>{s.spikes ? "暴增" : "缓存降"}</em>
+                        )}
+                        {column === primary && key !== "time" && (
+                          <div className="meter">
+                            <i
+                              style={{
+                                width:
+                                  100 * (share ?? (max ? value / max : 0)) +
+                                  "%",
+                              }}
+                            />
+                          </div>
+                        )}
+                      </td>
+                    );
+                  })}
+                  <td>
+                    <span className="model">{s.model}</span>
+                  </td>
+                  <td>
+                    <ChevronRight />
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        {!rows.length && <p className="empty">没有符合条件的会话</p>}
+      </section>
+    );
+  };
   const activity = (
-    <section className="card pad">
-      <div className="row">
-        <h2>Token 用量趋势</h2>
-        <label className="select">
-          <select
-            aria-label="趋势口径"
-            value={metric}
-            onChange={(e) => setMetric(+e.target.value)}
-          >
-            {[
-              "全部 Token",
-              "未缓存输入",
-              "输出 Token",
-              "请求次数",
-              "缓存命中率 (%)",
-              "推理输出",
-            ].map((t, i) => (
-              <option value={i} key={t}>
-                {t}
-              </option>
-            ))}
-          </select>
-          <ChevronDown />
-        </label>
-      </div>
-      <Chart values={series[metric]} labels={points.map((x) => x.label)} />
-    </section>
+    <Trend
+      points={points}
+      metric={metric}
+      onMetric={setMetric}
+      onOpen={(key) => go(1, "", "", days, key)}
+    />
   );
   const distLabels = ["个项目", "个模型", "个来源"];
   const distData = [projectData, modelData, agentData];
@@ -591,7 +665,7 @@ function App() {
                   </small>
                 )}
                 <a
-                  href={"#" + routes[i]}
+                  href={link(i)}
                   aria-current={page === i ? "page" : undefined}
                   onClick={() => setMenu(false)}
                 >
@@ -672,8 +746,7 @@ function App() {
                       pick.project +
                       (other ? "  vs  " + short(other.id) : "")
                     : activeAgentLabel +
-                      "  ·  " +
-                      range +
+                      (bucket ? "" : "  ·  " + range) +
                       "  ·  更新于 " +
                       new Date(source.updated).toLocaleTimeString("zh-CN", {
                         hour12: false,
@@ -686,10 +759,9 @@ function App() {
                 {[1, 7, 30].map((n) => (
                   <button
                     key={n}
-                    aria-pressed={days === n}
+                    aria-pressed={!bucket && days === n}
                     onClick={() => {
-                      setDays(n);
-                      if (id) go(2);
+                      go(page, "", "", n, "");
                     }}
                   >
                     {n === 1 ? "今天" : "近 " + n + " 天"}
@@ -698,6 +770,38 @@ function App() {
               </div>
             )}
           </div>
+          {bucket && (
+            <section className="scope row wrap-controls" aria-label="选中时段">
+              <div className="row wrap-controls">
+                <b>
+                  <CalendarDays />
+                  {bucket.includes("T")
+                    ? bucket.replace("T", " ") +
+                      ":00 – " +
+                      bucket.slice(-2) +
+                      ":59"
+                    : bucket}
+                </b>
+                <span>
+                  {measure.label}{" "}
+                  <strong>
+                    {measure.key === "hit" && !points[0].input
+                      ? "—"
+                      : (measure.format ?? num)(periodValue)}
+                  </strong>{" "}
+                  · {num(sessions.length)} 个会话
+                </span>
+              </div>
+              <div className="controls">
+                <a className="link" href={link(fromTokens ? 3 : 0)}>
+                  <ArrowLeft /> 返回趋势
+                </a>
+                <a className="link" href={link(page, id, cmp, days, "")}>
+                  <X /> 清除时段
+                </a>
+              </div>
+            </section>
+          )}
           {!!(source.skipped + source.errors) && (
             <button className="warn" onClick={() => go(6)}>
               有 {source.skipped} 个文件未读取，{source.errors}{" "}
@@ -706,7 +810,9 @@ function App() {
           )}
           {page !== 6 && !sessions.length ? (
             <section className="card empty">
-              所选时间暂无活动。请检查本机日志目录或扩大日期范围。
+              {bucket
+                ? "该时段暂无活动。可返回趋势选择其他时段。"
+                : "所选时间暂无活动。请检查本机日志目录或扩大日期范围。"}
             </section>
           ) : (
             <>
