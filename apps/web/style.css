@@ -412,6 +412,47 @@ select {
   height: 232px;
   margin-top: 17px;
 }
+.interactive > div {
+  cursor: pointer !important;
+}
+.trend-actions {
+  margin-top: 12px;
+  border-top: 1px solid var(--edge);
+  padding-top: 12px;
+}
+.trend-actions select {
+  max-width: 150px;
+}
+.trend-actions .link {
+  min-height: 34px;
+}
+.scope {
+  background: var(--soft);
+  border-radius: 11px;
+  padding: 14px 20px;
+  font-size: 13px;
+}
+.scope b {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--brand);
+}
+.scope .controls {
+  gap: 18px;
+}
+.scope a:hover,
+.trend-actions .link:hover {
+  text-decoration: underline;
+}
+.list td em {
+  margin-left: 6px;
+}
+.share {
+  margin-left: 8px;
+  color: var(--sub);
+  font-size: 12px;
+}
 .split {
   display: flex;
   align-items: center;
@@ -760,6 +801,21 @@ td:last-child {
   }
 }
 @media (max-width: 790px) {
+  .scope {
+    padding: 12px 15px;
+  }
+  .scope a,
+  .trend-actions .link,
+  .trend-actions select {
+    min-height: 44px;
+  }
+  .trend-actions .link {
+    font-size: 12px;
+  }
+  .list td,
+  .list th {
+    padding-inline: 10px;
+  }
   article {
     gap: 14px;
     padding: 20px 15px;
@@ -866,12 +922,37 @@ td:last-child {
     font-size: 23px;
   }
 }
+@media (max-width: 500px) {
+  .list .overflow-x-auto {
+    container-type: inline-size;
+  }
+  .list th:first-child {
+    min-width: calc(100cqw - 146px);
+  }
+  .list th:nth-child(2) {
+    min-width: 146px;
+  }
+}
 @media (max-width: 380px) {
+  header {
+    gap: 6px;
+    padding-inline: 10px;
+    white-space: nowrap;
+  }
+  .list .terminal {
+    display: none;
+  }
+  .list .cell small {
+    white-space: normal;
+    max-width: 120px;
+  }
   .spark {
     display: none;
   }
   .live {
     font-size: 10px;
+    gap: 5px;
+    margin-right: 0;
   }
   .stat {
     padding: 10px;

@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Open the sessions behind a day or hour from either trend chart. Rank by the selected measure and keep the period when comparing traces.
+- Preserve same-millisecond request order and merge split usage across files before assigning events to a time period.
+
 ## 0.2.0
 
 - Multi-agent indexing for Codex rollout logs and Claude Code project JSONL streams with unified pseudonymous project hashes and automatic SQLite v2 schema migration.

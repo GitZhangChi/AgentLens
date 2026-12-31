@@ -1,15 +1,14 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useEffectEvent, useRef } from "react";
 import * as ec from "echarts/core";
 import { LineChart, PieChart } from "echarts/charts";
 import { TooltipComponent, GridComponent } from "echarts/components";
 import { SVGRenderer } from "echarts/renderers";
 ec.use([LineChart, PieChart, GridComponent, TooltipComponent, SVGRenderer]);
 export const colors = ["#7356f8", "#4295fa", "#17bda1", "#ffac47", "#e580b6"];
-export const fmt = (n: number) =>
-  Intl.NumberFormat("en", {
-    notation: "compact",
-    maximumFractionDigits: 2,
-  }).format(n);
+export const fmt = new Intl.NumberFormat("en", {
+  notation: "compact",
+  maximumFractionDigits: 2,
+}).format;
 export const pct = (n: number) =>
   n > 0 && n < 0.001 ? "<0.1%" : (n * 100).toFixed(1) + "%";
 export const bytes = (n: number) =>
@@ -32,6 +31,7 @@ export function Chart({
   mini = false,
   color = colors[0],
   pie = false,
+  onSelect,
 }: {
   values: number[];
   compareValues?: number[];
@@ -40,8 +40,11 @@ export function Chart({
   mini?: boolean;
   color?: string;
   pie?: boolean;
+  onSelect?: (index: number) => void;
 }) {
   const div = useRef<HTMLDivElement>(null);
+  const selectPoint = useEffectEvent((i: number) => onSelect?.(i));
+  const interactive = !!onSelect;
   const theme = document.documentElement.dataset.theme;
   useEffect(() => {
     const el = div.current!,
@@ -161,6 +164,15 @@ export function Chart({
             series: lineSeries,
           }),
     });
+    if (interactive) {
+      // Use the entire column so dense charts work even when symbols are hidden.
+      chart.getZr().on("click", ({ offsetX }) => {
+        // Extend through the axis labels, leaving the y-axis scale alone.
+        if (offsetX < chart.convertToPixel({ xAxisIndex: 0 }, 0) - 12) return;
+        const i = chart.convertFromPixel({ xAxisIndex: 0 }, offsetX);
+        if (Number.isInteger(i) && i >= 0 && i < values.length) selectPoint(i);
+      });
+    }
     const observer = new ResizeObserver(() => chart.resize());
     observer.observe(el);
     return () => {
@@ -175,12 +187,21 @@ export function Chart({
     color,
     mini,
     pie,
+    interactive,
     theme,
   ]);
   return (
     <div
       aria-hidden="true"
-      className={mini ? "spark" : pie ? "pie" : "chart"}
+      className={
+        mini
+          ? "spark"
+          : pie
+            ? "pie"
+            : interactive
+              ? "chart interactive"
+              : "chart"
+      }
       ref={div}
     />
   );

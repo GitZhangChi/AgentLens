@@ -3,7 +3,7 @@ import { delimiter, resolve, join, extname, sep } from "node:path";
 import { existsSync, mkdirSync, readFile } from "node:fs";
 import { homedir } from "node:os";
 import { Store } from "../../packages/storage.ts";
-import { report } from "../../packages/analytics.ts";
+import { InvalidBucket, report } from "../../packages/analytics.ts";
 
 process.umask(0o077);
 const env = process.env;
@@ -37,7 +37,7 @@ const mime: Record<string, string> = {
   ".txt": "text/plain; charset=utf-8",
 };
 let busy = false;
-const cache = new Map<number, string>();
+const cache = new Map<string, string>();
 async function refresh() {
   if (busy) return;
   busy = true;
@@ -76,6 +76,7 @@ createServer((req, res) => {
       const days = Number(url.searchParams.get("days") || 7);
       const id = url.searchParams.get("id") || "";
       const compare = url.searchParams.get("compare") || "";
+      const bucket = url.searchParams.get("bucket") || "";
       if (
         ![1, 7, 30].includes(days) ||
         !/^([a-f0-9]{24})?$/.test(id) ||
@@ -84,10 +85,14 @@ createServer((req, res) => {
         res.writeHead(400).end();
         return;
       }
+      const cacheable = !bucket && !id && !compare;
+      const now = new Date();
+      // A scan interval can straddle midnight. Never serve yesterday's bucket keys.
+      const key = days + ":" + now.toDateString();
       const data =
-        (!id && !compare && cache.get(days)) ||
-        JSON.stringify(report(store, days, id, compare));
-      if (!id && !compare) cache.set(days, data);
+        (cacheable && cache.get(key)) ||
+        JSON.stringify(report(store, days, id, compare, now, bucket));
+      if (cacheable) cache.set(key, data);
       res.setHeader("Content-Type", "application/json");
       res.end(data);
       return;
@@ -107,7 +112,7 @@ createServer((req, res) => {
       res.setHeader("Content-Type", type);
       res.end(b);
     });
-  } catch {
-    res.writeHead(500).end();
+  } catch (err) {
+    res.writeHead(err instanceof InvalidBucket ? 400 : 500).end();
   }
 }).listen(port, "127.0.0.1", () => console.log("http://127.0.0.1:" + port));
